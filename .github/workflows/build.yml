@@ -32,14 +32,20 @@ jobs:
       - name: تهيئة بيئة العمل
         uses: actions/checkout@v4
 
+      - name: ضبط صلاحيات Git الآمنة
+        run: git config --global --add safe.directory '*'
+
       - name: سحب مستودع Flutter المستهدف
         run: |
-          git clone "${{ inputs.repo_url }}" target_app
-          cd target_app
-          if [ ! -f "pubspec.yaml" ]; then
+          git clone "${{ inputs.repo_url }}" raw_repo
+          PUBSPEC_PATH=$(find raw_repo -maxdepth 3 -name "pubspec.yaml" | head -n 1)
+          if [ -z "$PUBSPEC_PATH" ]; then
             echo "❌ خطأ: المستودع لا يحتوي على ملف pubspec.yaml"
             exit 1
           fi
+          PROJECT_DIR=$(dirname "$PUBSPEC_PATH")
+          mv "$PROJECT_DIR" target_app
+          echo "✅ تم العثور على مشروع Flutter في: $PROJECT_DIR"
 
       - name: إعداد Java 17
         uses: actions/setup-java@v4
@@ -53,28 +59,33 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: تجهيز ملفات Android وتعديل الإعدادات
+      - name: الإصلاح التلقائي وتجهيز ملفات Android
         run: |
           cd target_app
-          if [ ! -d "android" ]; then
-            echo "⚠️ مجلد android غير موجود، جاري إنشاؤه تلقائياً..."
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+
+          # إعادة توليد مجلد android إذا كان مفقوداً أو يستخدم Android v1 embedding القديم
+          if [ ! -d "android" ] || ! grep -q 'android:name="flutterEmbedding"' "$MANIFEST" 2>/dev/null || grep -q 'android:value="1"' "$MANIFEST" 2>/dev/null; then
+            echo "🔧 جاري تحديث بنية Android إلى v2 embedding تلقائياً..."
+            rm -rf android
             if [ -n "${{ inputs.package_id }}" ]; then
-              flutter create . --platforms=android --org $(echo "${{ inputs.package_id }}" | rev | cut -d'.' -f2- | rev)
+              ORG=$(echo "${{ inputs.package_id }}" | rev | cut -d'.' -f2- | rev)
+              PROJ_NAME=$(echo "${{ inputs.package_id }}" | rev | cut -d'.' -f1 | rev)
+              flutter create . --platforms=android --org "$ORG" --project-name "$PROJ_NAME" || flutter create . --platforms=android
             else
               flutter create . --platforms=android
             fi
           fi
 
-          if [ -n "${{ inputs.app_name }}" ]; then
-            MANIFEST="android/app/src/main/AndroidManifest.xml"
-            if [ -f "$MANIFEST" ]; then
-              sed -i 's/android:label="[^"]*"/android:label="${{ inputs.app_name }}"/' "$MANIFEST"
-            fi
+          # حقن اسم التطبيق
+          if [ -n "${{ inputs.app_name }}" ] && [ -f "$MANIFEST" ]; then
+            sed -i 's/android:label="[^"]*"/android:label="${{ inputs.app_name }}"/' "$MANIFEST"
           fi
 
       - name: تحميل المكتبات وتجميع APK
         run: |
           cd target_app
+          flutter clean
           flutter pub get
           flutter build apk --release
 
